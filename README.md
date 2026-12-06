@@ -12,10 +12,15 @@ or type before it finishes, the result is dropped.
 | `:Format` | Format the current buffer now |
 | `:ConformInfo` | Show the formatters, the executable found and the last error |
 
-Out of the box it runs prettier on JavaScript, TypeScript and JSON, and
-[CSharpier](https://csharpier.com) on C# (`dotnet tool install -g csharpier`).
-Executables are looked up on `PATH`, `~/.bun/bin` and `~/.dotnet/tools`
-(`.exe`, `.cmd`, `.bat` on Windows).
+Out of the box it runs prettier on JavaScript, TypeScript and JSON,
+[CSharpier](https://csharpier.com) on C# (`dotnet tool install -g csharpier`),
+and rustfmt on Rust (`rustup component add rustfmt`). rustfmt gets the edition
+from the nearest `Cargo.toml` (2024 outside a crate) and only formats the
+saved file, not the modules it declares. Executables are looked up on `PATH`,
+`~/.bun/bin` and `~/.cargo/bin` (`.exe`, `.cmd`, `.bat` on Windows).
+
+Your options are merged into these defaults, so adding a filetype or
+formatter keeps the built-in ones.
 
 ## Options
 

@@ -4,52 +4,73 @@
 -- rift can't send a buffer to a program's stdin, so this formats the file
 -- that was just saved instead. The formatter prints the formatted file, the
 -- lines that changed get swapped into the buffer, and it's saved again.
-local M = {}
-
--- rift.replace_lines takes two undos (it deletes, then inserts), so from
--- Normal mode the edit goes inside a quick trip to Insert mode and a
--- single `u` undoes it.
-local function set_lines(s, e, lines)
-  local out = { table.unpack(lines) }
-  local wrap = rift.get_mode() == "normal"
-  if wrap then rift.exec_action("mode:insert") end
-  rift.replace_lines(s, e, out)
-  if wrap then rift.exec_action("mode:normal") end
-end
+local M = {
+  name = "rift-conform",
+  version = "0.2.0",
+  api_level = 1,
+  options = {
+    format_on_save = { type = "boolean", default = true, desc = "Format files when they're saved" },
+    -- Formatters for each filetype. The first one that's set up is used.
+    formatters_by_ft = {
+      type = "table",
+      merge = "deep",
+      default = {
+        javascript = { "prettier" },
+        typescript = { "prettier" },
+        json = { "prettier" },
+        cs = { "csharpier" },
+        rust = { "rustfmt" },
+      },
+      desc = "filetype -> list of formatter names",
+    },
+    formatters = {
+      type = "table",
+      merge = "deep",
+      default = {
+        prettier = {
+          -- I install prettier with bun, which only makes a prettier.exe.
+          command = "prettier",
+          -- $FILENAME becomes the file's path. prettier prints the result.
+          args = { "$FILENAME" },
+        },
+        csharpier = {
+          -- `dotnet tool install -g csharpier` (CSharpier 1.x).
+          command = "csharpier",
+          args = { "format", "--write-stdout", "$FILENAME" },
+        },
+        rustfmt = {
+          command = "rustfmt",
+          -- Run on its own, rustfmt assumes the 2015 edition, so $RUST_EDITION
+          -- comes from the nearest Cargo.toml. skip_children stops it from
+          -- formatting the files `mod foo;` points to as well.
+          args = { "--edition", "$RUST_EDITION", "--config", "skip_children=true",
+                   "--emit", "stdout", "$FILENAME" },
+          -- --emit stdout prints a "<path>:" line and a blank line first.
+          strip_header = true,
+        },
+      },
+      desc = "name -> { command, args, strip_header } ($FILENAME becomes the file's path, $RUST_EDITION the crate's edition)",
+    },
+    -- The filetype for each extension, named like Neovim names them. In
+    -- Neovim .jsx is javascriptreact, so it isn't formatted unless you add it.
+    filetypes = {
+      type = "table",
+      merge = "deep",
+      default = {
+        js = "javascript", mjs = "javascript", cjs = "javascript",
+        ts = "typescript", mts = "typescript", cts = "typescript",
+        json = "json",
+        cs = "cs",
+        rs = "rust",
+      },
+      desc = "file extension -> filetype",
+    },
+  },
+}
 
 local is_windows = package.config:sub(1, 1) == "\\"
 
-local opts = {
-  format_on_save = true,
-  -- Formatters for each filetype. The first one that's set up is used.
-  formatters_by_ft = {
-    javascript = { "prettier" },
-    typescript = { "prettier" },
-    json = { "prettier" },
-    cs = { "csharpier" },
-  },
-  formatters = {
-    prettier = {
-      -- I install prettier with bun, which only makes a prettier.exe.
-      command = "prettier",
-      -- $FILENAME becomes the file's path. prettier prints the result.
-      args = { "$FILENAME" },
-    },
-    csharpier = {
-      -- `dotnet tool install -g csharpier` (CSharpier 1.x).
-      command = "csharpier",
-      args = { "format", "--write-stdout", "$FILENAME" },
-    },
-  },
-  -- The filetype for each extension, named like Neovim names them. In
-  -- Neovim .jsx is javascriptreact, so it isn't formatted unless you add it.
-  filetypes = {
-    js = "javascript", mjs = "javascript", cjs = "javascript",
-    ts = "typescript", mts = "typescript", cts = "typescript",
-    json = "json",
-    cs = "cs",
-  },
-}
+local opts
 
 local on_done           -- defined below run()
 local resave = {}        -- buffers we're saving again after formatting
@@ -61,22 +82,23 @@ local function filetype_of(path)
 end
 
 local function file_exists(path)
-  local f = io.open(path, "rb")
-  if f then f:close() end
-  return f ~= nil
+  return rift.fs.exists(path)
 end
 
 -- Looks for `name` on PATH. On Windows it also tries .exe, .cmd and .bat,
--- and bun's and dotnet's tool folders, since rift might not get the same
+-- and bun's and cargo's bin folders, since rift might not get the same
 -- PATH Neovim does.
 local function find_executable(name)
   if name:find("[/\\]") then return file_exists(name) and name or nil end
   local dirs = {}
   if is_windows then
-    local home = os.getenv("USERPROFILE")
-    if home then dirs[#dirs + 1] = home .. "\\.bun\\bin" end
+    local home = rift.env.get("USERPROFILE")
+    if home then
+      dirs[#dirs + 1] = home .. "\\.bun\\bin"
+      dirs[#dirs + 1] = home .. "\\.cargo\\bin"
+    end
   end
-  for dir in (os.getenv("PATH") or ""):gmatch(is_windows and "[^;]+" or "[^:]+") do
+  for dir in (rift.env.get("PATH") or ""):gmatch(is_windows and "[^;]+" or "[^:]+") do
     dirs[#dirs + 1] = dir
   end
   local exts = is_windows and { ".exe", ".cmd", ".bat", "" } or { "" }
@@ -103,33 +125,58 @@ local function formatter_for(path)
   return nil
 end
 
+-- The edition from the nearest Cargo.toml that sets one (a workspace member
+-- with `edition.workspace = true` gets it from the workspace's). Files
+-- outside a crate get the newest edition.
+local function rust_edition(path)
+  local dir = rift.fs.dirname(path)
+  while dir and dir ~= "" do
+    local toml = rift.fs.joinpath(dir, "Cargo.toml")
+    if file_exists(toml) then
+      for line in ((rift.fs.read(toml)) or ""):gmatch("[^\r\n]+") do
+        local ed = line:match('^%s*edition%s*=%s*"(%d+)"')
+        if ed then return ed end
+      end
+    end
+    local parent = rift.fs.dirname(dir)
+    if not parent or parent == dir then break end
+    dir = parent
+  end
+  return "2024"
+end
+
 local function run(buf, path, name)
   -- rift-fold takes the lines of closed folds out of the buffer. The
   -- formatter's output still has them, so they'd end up in there twice.
-  local fold = package.loaded["rift-fold"]
-  if type(fold) == "table" and fold.has_folds and fold.has_folds(buf) then
-    rift.notify("warn", "conform: not formatting while folds are closed (zR opens them)")
+  local ok, fold = pcall(rift.plugin.require, "rift-fold")
+  if ok and type(fold) == "table" and fold.has_folds and fold.has_folds(buf) then
+    rift.notify("conform: not formatting while folds are closed (zR opens them)", "warn")
     return
   end
   local cfg = opts.formatters[name]
   local cmd = resolve_command(name)
   if not cmd then
     last_error[name] = "'" .. cfg.command .. "' was not found on PATH"
-    rift.notify("warn", "conform: " .. last_error[name])
+    rift.notify("conform: " .. last_error[name], "warn")
     return
   end
-  local args = {}
+  local args, edition = {}, nil
   for i, a in ipairs(cfg.args or { "$FILENAME" }) do
+    if a:find("$RUST_EDITION", 1, true) then
+      edition = edition or rust_edition(path)
+      a = a:gsub("%$RUST_EDITION", edition)
+    end
     args[i] = (a:gsub("%$FILENAME", function() return path end))
   end
 
-  local job = { buf = buf, path = path, formatter = name, stdout = {}, stderr = {} }
+  local job = { buf = buf, path = path, formatter = name, stdout = {}, stderr = {},
+                strip_header = cfg.strip_header }
   local function collect(into)
     return function(lines)
       for _, line in ipairs(lines) do into[#into + 1] = line end
     end
   end
-  local id = rift.job.start({
+  local handle = rift.job.start({
     cmd = cmd,
     args = args,
     on_stdout = collect(job.stdout),
@@ -137,7 +184,7 @@ local function run(buf, path, name)
     on_exit = function(code) on_done(job, code == 0) end,
   })
   -- Formatters here read the file, not stdin.
-  rift.job.close_stdin(id)
+  handle:close_stdin()
 end
 
 local function split_lines(text)
@@ -156,7 +203,8 @@ end
 -- the buffer are left alone as much as possible. Returns true if anything
 -- changed.
 local function apply_diff(new)
-  local old = rift.get_lines(1, -1)
+  local buf = rift.buf()
+  local old = buf:lines()
   local n, m = trim_trailing_blank(old), trim_trailing_blank(new)
   if n == 0 then return false end
 
@@ -182,10 +230,14 @@ local function apply_diff(new)
   local slice = {}
   for i = ns, ne do slice[#slice + 1] = new[i] end
 
-  local row, col = rift.get_cursor()
-  set_lines(s, e, slice)
+  local win = rift.win()
+  local cur = win:cursor()
+  local row, col = cur.row, cur.col
+  buf:set_lines(s, e, slice)
   if row > e then row = row + #slice - (e - s + 1) end
-  rift.set_cursor(math.max(1, row), col)
+  row = math.max(1, math.min(row, buf:info().line_count))
+  col = math.max(0, math.min(col, #buf:line(row) - 1))
+  win:set_cursor({ row = row, col = col })
   return true
 end
 
@@ -197,43 +249,51 @@ function on_done(job, success)
     end
     local msg = output:match("[^\r\n]+") or "exited with an error"
     last_error[job.formatter] = output
-    rift.notify("warn", "conform: " .. job.formatter .. " failed: " .. msg)
+    rift.notify("conform: " .. job.formatter .. " failed: " .. msg, "warn")
     return
   end
   last_error[job.formatter] = nil
 
   -- Leave the buffer alone if you've switched away or typed since saving,
   -- because the formatted text would be out of date.
-  if rift.current_buf() ~= job.buf or rift.is_dirty() then return end
+  local cur = rift.buf()
+  if cur.id ~= job.buf.id or cur:info().dirty then return end
   -- Only stdout, so stderr never ends up in the file. Just in case a
   -- formatter prints warnings to stdout too, drop those.
   local lines = job.stdout
   while #lines > 0 and lines[#lines]:match("^%[warn%]") do lines[#lines] = nil end
+  if job.strip_header then
+    local suffix = rift.fs.basename(job.path) .. ":"
+    if lines[1] and lines[1]:sub(-#suffix) == suffix and lines[2] == "" then
+      table.remove(lines, 1)
+      table.remove(lines, 1)
+    end
+  end
   if apply_diff(lines) then
-    resave[job.buf] = true
-    rift.save()
+    resave[job.buf.id] = true
+    cur:save()
   end
 end
 
 function M.format(buf, path)
-  buf = buf or rift.current_buf()
-  path = path or rift.get_filepath()
+  buf = buf or rift.buf()
+  path = path or buf:info().path
   local name = formatter_for(path)
   if not name then
-    rift.notify("warn", "conform: no formatter for " .. (path and rift.fs.basename(path) or "this buffer"))
+    rift.notify("conform: no formatter for " .. (path and rift.fs.basename(path) or "this buffer"), "warn")
     return
   end
-  if buf == rift.current_buf() and rift.is_dirty() then
+  if buf:info().dirty then
     -- The formatter reads the file on disk, so save first. Saving formats
     -- it anyway.
-    rift.save()
+    buf:save()
     return
   end
   run(buf, path, name)
 end
 
 local function info()
-  local path = rift.get_filepath()
+  local path = rift.buf():info().path
   local ft = filetype_of(path)
   local lines = {
     "File:       " .. (path or "(none)"),
@@ -263,29 +323,18 @@ local function info()
       end
     end
   end
-  rift.open_float("ConformInfo", lines)
+  rift.ui.float({ title = "ConformInfo", lines = lines })
 end
 
-function M.setup(user_opts)
-  for k, v in pairs(user_opts or {}) do
-    if type(v) == "table" and type(opts[k]) == "table" then
-      for kk, vv in pairs(v) do opts[k][kk] = vv end
-    else
-      opts[k] = v
-    end
-  end
+function M.setup(o)
+  opts = o
 
-  rift.register_command("Format", function() M.format() end, "Format the buffer with its formatter")
-  rift.register_command("ConformInfo", info, "Show formatter configuration")
+  rift.cmd.register("Format", function() M.format() end, { desc = "Format the buffer with its formatter" })
+  rift.cmd.register("ConformInfo", info, { desc = "Show formatter configuration" })
 
-  -- If setup runs again, only the options change. The events are only
-  -- hooked up the first time.
-  if M._registered then return end
-  M._registered = true
-
-  rift.on("BufSavePost", function(ev)
-    if resave[ev.buf] then
-      resave[ev.buf] = nil
+  rift.event.on("BufSavePost", function(ev)
+    if resave[ev.buf.id] then
+      resave[ev.buf.id] = nil
       return
     end
     if opts.format_on_save and formatter_for(ev.path) then
