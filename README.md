@@ -1,4 +1,4 @@
-# rift-conform
+# rift-formatter
 
 conform.nvim for rift: format files on save with external formatters.
 
@@ -46,18 +46,18 @@ supported yet.
 
 ## Install
 
-rift-conform installs through riftpm. Install riftpm first from
+rift-formatter installs through riftpm. Install riftpm first from
 [Monster0506/riftpm](https://github.com/Monster0506/riftpm) (see its README),
-then add rift-conform to your `plugins.lua` spec:
+then add rift-formatter to your `plugins.lua` spec:
 
 ```lua
-{ "AndrewRoddy/rift-conform" },
+{ "AndrewRoddy/rift-formatter" },
 ```
 
 With options:
 
 ```lua
-{ "AndrewRoddy/rift-conform", opts = { format_on_save = true } },
+{ "AndrewRoddy/rift-formatter", opts = { format_on_save = true } },
 ```
 
 Run `:PluginSync` to clone it.

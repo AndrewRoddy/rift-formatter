@@ -1,11 +1,11 @@
--- rift-conform: conform.nvim for rift. Formats files when you save them,
+-- rift-formatter: conform.nvim for rift. Formats files when you save them,
 -- using formatters like prettier.
 --
 -- rift can't send a buffer to a program's stdin, so this formats the file
 -- that was just saved instead. The formatter prints the formatted file, the
 -- lines that changed get swapped into the buffer, and it's saved again.
 local M = {
-  name = "rift-conform",
+  name = "rift-formatter",
   version = "0.2.0",
   api_level = 1,
   options = {
