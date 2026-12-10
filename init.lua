@@ -6,7 +6,7 @@
 -- lines that changed get swapped into the buffer, and it's saved again.
 local M = {
   name = "rift-formatter",
-  version = "0.2.0",
+  version = "0.2.1",
   api_level = 1,
   options = {
     format_on_save = { type = "boolean", default = true, desc = "Format files when they're saved" },
@@ -206,7 +206,8 @@ local function apply_diff(new)
   local buf = rift.buf()
   local old = buf:lines()
   local n, m = trim_trailing_blank(old), trim_trailing_blank(new)
-  if n == 0 then return false end
+  -- Never turn a non-empty buffer into an empty one.
+  if n == 0 or m == 0 then return false end
 
   local p = 0
   while p < n and p < m and old[p + 1] == new[p + 1] do p = p + 1 end
@@ -268,6 +269,16 @@ function on_done(job, success)
       table.remove(lines, 1)
       table.remove(lines, 1)
     end
+  end
+  -- A formatter can exit 0 and print nothing, e.g. CSharpier on a file it
+  -- skips (*.g.cs, .csharpierignore). That isn't "the file is now empty",
+  -- and applying it would wipe the buffer, so leave the buffer alone.
+  if trim_trailing_blank(lines) == 0 then
+    if trim_trailing_blank(cur:lines()) > 0 then
+      last_error[job.formatter] = "printed nothing, so the buffer was left alone"
+      rift.notify("conform: " .. job.formatter .. " printed nothing; buffer left unchanged", "warn")
+    end
+    return
   end
   if apply_diff(lines) then
     resave[job.buf.id] = true
