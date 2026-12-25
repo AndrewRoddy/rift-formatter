@@ -270,16 +270,11 @@ function on_done(job, success)
       table.remove(lines, 1)
     end
   end
-  -- A formatter can exit 0 and print nothing, e.g. CSharpier on a file it
-  -- skips (*.g.cs, .csharpierignore). That isn't "the file is now empty",
-  -- and applying it would wipe the buffer, so leave the buffer alone.
-  if trim_trailing_blank(lines) == 0 then
-    if trim_trailing_blank(cur:lines()) > 0 then
-      last_error[job.formatter] = "printed nothing, so the buffer was left alone"
-      rift.notify("conform: " .. job.formatter .. " printed nothing; buffer left unchanged", "warn")
-    end
-    return
-  end
+  -- A formatter can exit 0 and print nothing when there's nothing to change
+  -- or it skips the file (*.g.cs, .csharpierignore). That isn't "the file is
+  -- now empty", and applying it would wipe the buffer, so quietly leave the
+  -- buffer alone.
+  if trim_trailing_blank(lines) == 0 then return end
   if apply_diff(lines) then
     resave[job.buf.id] = true
     cur:save()
