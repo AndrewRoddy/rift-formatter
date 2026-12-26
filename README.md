@@ -10,7 +10,7 @@ or type before it finishes, the result is dropped.
 | Command | Effect |
 |---|---|
 | `:Format` | Format the current buffer now |
-| `:ConformInfo` | Show the formatters, the executable found and the last error |
+| `:FormatInfo` | Show the formatters, the executable found and the last error |
 
 Out of the box it runs prettier on JavaScript, TypeScript and JSON,
 [CSharpier](https://csharpier.com) on C# (`dotnet tool install -g csharpier`),

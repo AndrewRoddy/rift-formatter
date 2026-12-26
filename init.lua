@@ -150,14 +150,14 @@ local function run(buf, path, name)
   -- formatter's output still has them, so they'd end up in there twice.
   local ok, fold = pcall(rift.plugin.require, "rift-fold")
   if ok and type(fold) == "table" and fold.has_folds and fold.has_folds(buf) then
-    rift.notify("conform: not formatting while folds are closed (zR opens them)", "warn")
+    rift.notify("formatter: not formatting while folds are closed (zR opens them)", "warn")
     return
   end
   local cfg = opts.formatters[name]
   local cmd = resolve_command(name)
   if not cmd then
     last_error[name] = "'" .. cfg.command .. "' was not found on PATH"
-    rift.notify("conform: " .. last_error[name], "warn")
+    rift.notify("formatter: " .. last_error[name], "warn")
     return
   end
   local args, edition = {}, nil
@@ -250,7 +250,7 @@ function on_done(job, success)
     end
     local msg = output:match("[^\r\n]+") or "exited with an error"
     last_error[job.formatter] = output
-    rift.notify("conform: " .. job.formatter .. " failed: " .. msg, "warn")
+    rift.notify("formatter: " .. job.formatter .. " failed: " .. msg, "warn")
     return
   end
   last_error[job.formatter] = nil
@@ -286,7 +286,7 @@ function M.format(buf, path)
   path = path or buf:info().path
   local name = formatter_for(path)
   if not name then
-    rift.notify("conform: no formatter for " .. (path and rift.fs.basename(path) or "this buffer"), "warn")
+    rift.notify("formatter: no formatter for " .. (path and rift.fs.basename(path) or "this buffer"), "warn")
     return
   end
   if buf:info().dirty then
@@ -329,14 +329,14 @@ local function info()
       end
     end
   end
-  rift.ui.float({ title = "ConformInfo", lines = lines })
+  rift.ui.float({ title = "FormatInfo", lines = lines })
 end
 
 function M.setup(o)
   opts = o
 
   rift.cmd.register("Format", function() M.format() end, { desc = "Format the buffer with its formatter" })
-  rift.cmd.register("ConformInfo", info, { desc = "Show formatter configuration" })
+  rift.cmd.register("FormatInfo", info, { desc = "Show formatter configuration" })
 
   rift.event.on("BufSavePost", function(ev)
     if resave[ev.buf.id] then
